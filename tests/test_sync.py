@@ -189,6 +189,77 @@ class MavenTest(unittest.TestCase):
         self.assertFalse(any(l.startswith("com.example.corp.") or l.startswith("com.example.corp:") for l in lines))
 
 
+NS = 'xmlns="http://maven.apache.org/POM/4.0.0"'
+
+
+def pom(gav, parent=None, props=None, imports=()):
+    g, a, v = gav
+    xml = f"<project {NS}>"
+    if parent:
+        xml += (f"<parent><groupId>{parent[0]}</groupId><artifactId>{parent[1]}</artifactId>"
+                f"<version>{parent[2]}</version></parent>")
+    xml += (f"<groupId>{g}</groupId>" if g else "") + f"<artifactId>{a}</artifactId>"
+    xml += f"<version>{v}</version>" if v else ""
+    if props:
+        xml += "<properties>" + "".join(f"<{k}>{val}</{k}>" for k, val in props.items()) + "</properties>"
+    if imports:
+        xml += "<dependencyManagement><dependencies>" + "".join(
+            f"<dependency><groupId>{ig}</groupId><artifactId>{ia}</artifactId><version>{iv}</version>"
+            "<type>pom</type><scope>import</scope></dependency>" for ig, ia, iv in imports
+        ) + "</dependencies></dependencyManagement>"
+    return xml + "</project>"
+
+
+class ParentsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "m2"
+
+    def put(self, gav, **kw):
+        path = sync.repo_pom(self.repo, *gav)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(pom(gav, **kw))
+
+    def test_parent_chain_and_boms(self):
+        lib = ("org.tmpl", "tmpl", "3.1.6")
+        lib_parent = ("org.tmpl", "tmpl-lib", "3.1.6")
+        top = ("org.tmpl", "tmpl-parent", "3.1.6")
+        self.put(lib, parent=lib_parent)
+        self.put(lib_parent, parent=top)
+        self.put(top, props={"json.version": "2.0"}, imports=[("org.json", "json-bom", "${json.version}")])
+        self.put(("org.json", "json-bom", "2.0"))
+        # The project: a public starter parent that imports a BOM by property.
+        starter = ("org.boot", "boot-starter-parent", "4.0.0")
+        deps_bom = ("org.boot", "boot-dependencies", "4.0.0")
+        self.put(starter, parent=deps_bom)
+        self.put(deps_bom, imports=[("org.jaxb", "jaxb-bom", "${project.version}")])
+        self.put(("org.jaxb", "jaxb-bom", "4.0.0"))
+        app = self.root / "demo-app"
+        (app / "mod").mkdir(parents=True)
+        (app / "pom.xml").write_text(pom(("com.example", "demo-app", "1.0"), parent=starter))
+        (app / "mod/pom.xml").write_text(pom(("", "mod", ""), parent=("com.example", "demo-app", "1.0")))
+        found = sync.maven_parents(sync.reactor_poms(app / "pom.xml"), {lib}, self.repo, ("com.example",))
+        self.assertEqual(found, {lib_parent, top, ("org.json", "json-bom", "2.0"),
+                                 starter, deps_bom, ("org.jaxb", "jaxb-bom", "4.0.0")})
+
+    def test_listed_library_is_not_a_parent(self):
+        child, parent = ("org.a", "a", "1"), ("org.a", "a-parent", "1")
+        self.put(child, parent=parent)
+        self.put(parent)
+        self.assertEqual(sync.maven_parents([], {child, parent}, self.repo), set())
+
+    def test_missing_pom_errors(self):
+        with self.assertRaisesRegex(RuntimeError, "not in local Maven repository"):
+            sync.maven_parents([], {("org.a", "a", "1")}, self.repo)
+
+    def test_local_repository(self):
+        self.assertEqual(sync.local_repository({"MAVEN_ARGS": "-s x.xml -Dmaven.repo.local=/tmp/r"}),
+                         Path("/tmp/r"))
+        self.assertTrue(str(sync.local_repository({})).endswith(".m2/repository"))
+
+
 class FormatTest(unittest.TestCase):
     def test_formats(self):
         self.assertEqual(sync.format_lines("pypi", {("b", "1"), ("a", "2")}), ["a==2", "b==1"])
@@ -232,12 +303,15 @@ class SyncTest(unittest.TestCase):
         )
         (proj / "pom.xml").write_text("<project/>")
         out = self.root / "out"
-        with mock.patch.object(sync, "run_maven", return_value=MAVEN_LIST):
+        parents = {("org.foo", "foo-parent", "1.2.3")}
+        with mock.patch.object(sync, "run_maven", return_value=MAVEN_LIST), \
+                mock.patch.object(sync, "maven_parents", return_value=parents):
             counts = sync.sync(
                 [proj / "uv.lock", proj / "package-lock.json", proj / "pom.xml"], out,
-                internal=("com.example.corp",),
+                internal=("com.example.corp",), repo=self.root / "m2",
             )
-        self.assertEqual(counts, {"pypi": 2, "maven": 7, "npm": 1})
+        self.assertEqual(counts, {"pypi": 2, "maven": 7, "maven-parents": 1, "npm": 1})
+        self.assertEqual((out / "java/parents.txt").read_text(), "org.foo:foo-parent:1.2.3\n")
         self.assertEqual(
             (out / "python/requirements.txt").read_text(),
             "requests==2.32.3\ntyping-extensions==4.12.2\n",

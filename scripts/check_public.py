@@ -126,8 +126,10 @@ def entries(root):
             if "==" in line:
                 name, version = line.split("==", 1)
                 out.append(("PyPI", name, version))
-    java = Path(root) / "java/dependencies.txt"
-    if java.exists():
+    for rel in ("java/dependencies.txt", "java/parents.txt"):
+        java = Path(root) / rel
+        if not java.exists():
+            continue
         for line in java.read_text().splitlines():
             parts = line.split(":")
             if len(parts) == 3:

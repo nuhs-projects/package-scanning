@@ -24,6 +24,7 @@ NPM = r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9._~-][a-z0-9._~-]*@[0-9A-Za-z][0-9A-
 LISTS = {
     "python/requirements.txt": re.compile(PYPI),
     "java/dependencies.txt": re.compile(MAVEN),
+    "java/parents.txt": re.compile(MAVEN),
     "npm/packages.txt": re.compile(NPM),
 }
 
