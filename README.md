@@ -9,6 +9,7 @@ The repo is public. It lists libraries only: no application names, no internal h
 ```
 python/requirements.txt   PyPI libraries, name==version
 java/dependencies.txt     Maven libraries, group:artifact:version
+java/parents.txt          Maven parent poms and imported BOMs those libraries need, same format
 npm/packages.txt          npm libraries, name@version
 quarantine/known.txt      versions known to be blocked by the registry (purls)
 public-repos.txt          public Maven repositories the lists are checked against
@@ -26,7 +27,11 @@ The lists are generated, one sorted, deduplicated line per version. Do not edit 
 
 Sync the lists. Run from the directory that holds the projects, with the Maven settings and registry credentials in the environment. `sources.local` is gitignored: one manifest path per line (`uv.lock`, `requirements*.txt`, `package-lock.json`, `pom.xml`), relative to `--root` or absolute, `#` for comments.
 
-Internal artifacts are dropped: every groupId declared by the project's own poms (its reactor modules), plus any group under a prefix in `INTERNAL_GROUPS` (comma- or space-separated), which covers internal libraries from other projects. The PR check `check_public.py` verifies that each exact library version is published in a public registry.
+Internal artifacts are dropped: every groupId declared by the project's own poms (its reactor modules), plus any group under a prefix in `INTERNAL_GROUPS` (comma- or space-separated), which covers internal libraries from other projects.
+
+A registry that only serves approved versions also needs the POM-only artifacts Maven reads to build each library's model: parent poms (e.g. `thymeleaf` → `thymeleaf-lib` → `thymeleaf-parent`) and BOMs imported in `<dependencyManagement>`. `sync.py` follows those chains, for the projects' own poms and for every listed library, through the poms Maven has already put in the local repository (`~/.m2/repository`, or `-Dmaven.repo.local` in `MAVEN_ARGS`), and writes them to `java/parents.txt`. They are not in `java/dependencies.txt` because they have no jar to scan or to test with Snyk. Maven plugins are not listed.
+
+The PR check `check_public.py` verifies that each exact library version is published in a public registry.
 
 ```sh
 python3 scripts/sync.py --sources sources.local --root .

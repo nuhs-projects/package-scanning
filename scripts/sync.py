@@ -21,7 +21,11 @@ The manifest type is taken from the file name:
     requirements*.txt     exact pins `name==version` only
     package-lock.json     lockfile v2/v3 `packages` map, dev included
     pom.xml               `mvn dependency:list` with test scope (which also
-                          covers compile and runtime), transitive included
+                          covers compile and runtime), transitive included,
+                          into java/dependencies.txt; the parent poms and
+                          imported BOMs Maven fetches for the project and those
+                          libraries (read from the local Maven repository) into
+                          java/parents.txt
 
 Lists are rebuilt from scratch from every source, so a version no project uses
 any more drops out. Output is sorted, deduplicated, one entry per line.
@@ -56,6 +60,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LIST_FILES = {
     "pypi": "python/requirements.txt",
     "maven": "java/dependencies.txt",
+    "maven-parents": "java/parents.txt",
     "npm": "npm/packages.txt",
 }
 
@@ -130,13 +135,9 @@ def project_groups(pom):
     without one inherits it, and the parent's groupId may be a public one
     (e.g. a Spring Boot parent)."""
     groups = set()
-    skip = {"target", "node_modules"}
-    for dirpath, dirnames, filenames in os.walk(Path(pom).parent):
-        dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
-        if "pom.xml" not in filenames:
-            continue
+    for path in reactor_poms(pom):
         try:
-            root = ET.parse(os.path.join(dirpath, "pom.xml")).getroot()
+            root = ET.parse(path).getroot()
         except ET.ParseError:
             continue
         for tag in (f"{POM_NS}groupId", "groupId"):
@@ -192,6 +193,138 @@ def run_maven(pom, plugin_version=DEPENDENCY_PLUGIN):
     return maven_stdout_dependencies(result.stdout)
 
 
+def local_repository(env=os.environ):
+    """Maven's local repository: -Dmaven.repo.local in MAVEN_ARGS, else ~/.m2."""
+    m = re.search(r"-Dmaven\.repo\.local=(\S+)", env.get("MAVEN_ARGS", ""))
+    return Path(os.path.expanduser(m.group(1) if m else "~/.m2/repository"))
+
+
+def repo_pom(repo, group, artifact, version):
+    return Path(repo, *group.split("."), artifact, version, f"{artifact}-{version}.pom")
+
+
+def _text(el, tag):
+    for t in (f"{POM_NS}{tag}", tag):
+        child = el.find(t)
+        if child is not None:
+            return (child.text or "").strip()
+    return ""
+
+
+def _children(el, path):
+    """Find with or without the POM namespace."""
+    found = el.findall("/".join(f"{POM_NS}{p}" for p in path.split("/")))
+    return found or el.findall(path)
+
+
+def read_pom(path):
+    """The parts of a pom that decide which other poms Maven fetches:
+    its coordinates, parent, properties and imported BOMs (uninterpolated)."""
+    root = ET.parse(path).getroot()
+    parent = None
+    for el in _children(root, "parent"):
+        parent = (_text(el, "groupId"), _text(el, "artifactId"), _text(el, "version"))
+    group = _text(root, "groupId") or (parent[0] if parent else "")
+    version = _text(root, "version") or (parent[2] if parent else "")
+    props = {}
+    for el in _children(root, "properties"):
+        for prop in el:
+            props[prop.tag.replace(POM_NS, "")] = (prop.text or "").strip()
+    imports = []
+    for dep in _children(root, "dependencyManagement/dependencies/dependency"):
+        if _text(dep, "scope") == "import" and _text(dep, "type") == "pom":
+            imports.append((_text(dep, "groupId"), _text(dep, "artifactId"), _text(dep, "version")))
+    return {"gav": (group, _text(root, "artifactId"), version),
+            "parent": parent, "props": props, "imports": imports}
+
+
+PROPERTY = re.compile(r"\$\{([^}]+)\}")
+
+
+def interpolate(value, props):
+    for _ in range(10):  # properties may refer to other properties
+        new = PROPERTY.sub(lambda m: props.get(m.group(1), m.group(0)), value)
+        if new == value:
+            break
+        value = new
+    return value
+
+
+def maven_parents(reactor_poms, dependencies, repo, internal=()):
+    """POM-only artifacts Maven fetches besides the listed libraries: the
+    parent chain and imported BOMs of every reactor module and every
+    dependency, recursively, read from poms already in the local repository.
+    Internal groups are walked through but never returned."""
+    models = {}  # gav -> model, for property lookup up the parent chain
+    by_gav = {}  # reactor modules, which are not in the local repository
+
+    def load(path):
+        model = read_pom(path)
+        models[model["gav"]] = model
+        return model
+
+    for path in reactor_poms:
+        by_gav[load(path)["gav"]] = path
+
+    def model_for(gav):
+        if gav in models:
+            return models[gav]
+        path = by_gav.get(gav) or repo_pom(repo, *gav)
+        if not path.is_file():
+            raise RuntimeError(
+                f"pom not in local Maven repository: {':'.join(gav)} "
+                "(set -Dmaven.repo.local in MAVEN_ARGS if it is not ~/.m2/repository)")
+        return load(path)
+
+    def properties(model):
+        chain = []
+        while model is not None:
+            chain.append(model)
+            parent = model["parent"]
+            model = model_for(parent) if parent and all(parent) else None
+        props = {}
+        for m in reversed(chain):  # child overrides parent
+            props.update(m["props"])
+        own = chain[0]
+        props.update({"project.groupId": own["gav"][0], "project.version": own["gav"][2],
+                      "version": own["gav"][2], "pom.version": own["gav"][2]})
+        if own["parent"]:
+            props.update({"project.parent.groupId": own["parent"][0],
+                          "project.parent.version": own["parent"][2]})
+        return props
+
+    found, seen = set(), set()
+    queue = [models[gav] for gav in by_gav] + [model_for(gav) for gav in sorted(dependencies)]
+    while queue:
+        model = queue.pop()
+        if model["gav"] in seen:
+            continue
+        seen.add(model["gav"])
+        refs = [model["parent"]] if model["parent"] else []
+        if model["imports"]:
+            props = properties(model)
+            refs += [tuple(interpolate(x, props) for x in gav) for gav in model["imports"]]
+        for gav in refs:
+            if not all(gav) or "${" in "".join(gav):
+                print(f"warning: cannot resolve {':'.join(gav)}", file=sys.stderr)
+                continue
+            if not is_internal(gav[0], internal):
+                found.add(gav)
+            queue.append(model_for(gav))
+    return found - set(dependencies)
+
+
+def reactor_poms(pom):
+    """Every pom.xml of the project: the aggregator and the modules below it."""
+    skip = {"target", "node_modules"}
+    poms = []
+    for dirpath, dirnames, filenames in os.walk(Path(pom).parent):
+        dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
+        if "pom.xml" in filenames:
+            poms.append(Path(dirpath, "pom.xml"))
+    return poms
+
+
 def maven_stdout_dependencies(stdout):
     """Keep the indented dependency lines of `dependency:list` log output."""
     lines = []
@@ -231,7 +364,7 @@ def detect_kind(path):
 def format_lines(kind, entries):
     if kind == "pypi":
         lines = (f"{n}=={v}" for n, v in entries)
-    elif kind == "maven":
+    elif kind in ("maven", "maven-parents"):
         lines = (f"{g}:{a}:{v}" for g, a, v in entries)
     else:
         lines = (f"{n}@{v}" for n, v in entries)
@@ -244,9 +377,9 @@ def write_list(path, lines):
     path.write_text("".join(f"{line}\n" for line in lines))
 
 
-def collect(paths, maven=True, internal=()):
-    """Read every manifest; return {"pypi": set, "maven": set, "npm": set}."""
-    result = {"pypi": set(), "maven": set(), "npm": set()}
+def collect(paths, maven=True, internal=(), repo=None):
+    """Read every manifest; return {"pypi", "maven", "maven-parents", "npm"} sets."""
+    result = {kind: set() for kind in LIST_FILES}
     for path in paths:
         kind = detect_kind(path)
         if not Path(path).is_file():
@@ -254,7 +387,10 @@ def collect(paths, maven=True, internal=()):
         if kind == "maven":
             if maven:
                 drop = tuple(internal) + tuple(project_groups(path))
-                result["maven"] |= parse_maven_list(run_maven(path), drop)
+                deps = parse_maven_list(run_maven(path), drop)
+                result["maven"] |= deps
+                result["maven-parents"] |= maven_parents(
+                    reactor_poms(path), deps, repo or local_repository(), drop)
             continue
         text = Path(path).read_text()
         if kind == "uv":
@@ -266,8 +402,8 @@ def collect(paths, maven=True, internal=()):
     return result
 
 
-def sync(paths, outdir=REPO, maven=True, internal=()):
-    entries = collect(paths, maven, internal)
+def sync(paths, outdir=REPO, maven=True, internal=(), repo=None):
+    entries = collect(paths, maven, internal, repo)
     counts = {}
     for kind, rel in LIST_FILES.items():
         lines = format_lines(kind, entries[kind])
@@ -294,7 +430,7 @@ def main(argv=None):
         sys.exit(f"error: {e}")
 
     print(f"python: {counts['pypi']} packages")
-    print(f"java:   {counts['maven']} artifacts")
+    print(f"java:   {counts['maven']} artifacts, {counts['maven-parents']} parent/BOM poms")
     print(f"npm:    {counts['npm']} packages")
 
 
