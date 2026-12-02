@@ -119,7 +119,6 @@ org.opensaml:opensaml-xmlsec-api:5.1.6
 org.opensaml:opensaml-xmlsec-impl:5.1.6
 org.opentest4j:opentest4j:1.3.0
 org.ow2.asm:asm:9.11.1
-org.postgresql:postgresql:42.7.14
 org.postgresql:postgresql:42.7.15
 org.projectlombok:lombok:1.18.36
 org.projectlombok:lombok:1.18.46
