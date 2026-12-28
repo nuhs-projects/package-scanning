@@ -1,6 +1,6 @@
 ch.qos.logback:logback-parent:1.6.5
 com.datastax.oss:java-driver-bom:4.14.1
-com.fasterxml.jackson.module:jackson-modules-java8:2.22.4
+com.fasterxml.jackson.module:jackson-modules-java8:2.23.1
 com.fasterxml.jackson:jackson-base:2.22.4
 com.fasterxml.jackson:jackson-bom:2.13.4.20221013
 com.fasterxml.jackson:jackson-bom:2.19.1
@@ -23,7 +23,7 @@ com.github.ulisesbocchio:jasypt-spring-boot-parent:3.0.5
 com.google.errorprone:error_prone_parent:2.50.0
 com.google.guava:guava-parent:26.0-android
 com.google.guava:guava-parent:33.4.0-android
-com.google.guava:guava-parent:33.7.2-jre
+com.google.guava:guava-parent:33.8.0-jre
 com.oracle.database.jdbc:ojdbc-bom:21.5.0.0
 com.querydsl:querydsl-bom:5.0.0
 com.querydsl:querydsl-bom:5.1.0
@@ -36,7 +36,7 @@ io.dropwizard.metrics:metrics-parent:4.2.26
 io.fabric8:kubernetes-client-bom:5.10.2
 io.github.openfeign:feign-bom:11.10
 io.github.resilience4j:resilience4j-bom:1.7.0
-io.micrometer:micrometer-bom:1.16.9
+io.micrometer:micrometer-bom:1.17.4
 io.micrometer:micrometer-bom:1.9.6
 io.micrometer:micrometer-tracing-bom:1.6.9
 io.netty:netty-bom:4.1.140.Final
@@ -215,6 +215,6 @@ software.amazon.awssdk:http-clients:2.26.8
 software.amazon.awssdk:protocols:2.26.8
 software.amazon.awssdk:services:2.26.8
 software.amazon.awssdk:third-party:2.26.8
-tools.jackson:jackson-base:3.2.4
+tools.jackson:jackson-base:3.3.1
 tools.jackson:jackson-bom:3.1.8
-tools.jackson:jackson-bom:3.2.4
+tools.jackson:jackson-bom:3.3.1
